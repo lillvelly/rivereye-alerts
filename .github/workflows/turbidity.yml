@@ -1,0 +1,47 @@
+name: RiverEye Turbidity Check
+on:
+  schedule:
+  - cron: "17 6 */2 * *" # Runs at 06:17, every 2 days
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt python-dotenv
+
+      - name: Write Earth Engine credentials
+        env:
+          EARTHENGINE_TOKEN: ${{ secrets.EARTHENGINE_TOKEN }}
+        run: |
+          mkdir -p ~/.config/earthengine
+          echo "$EARTHENGINE_TOKEN" > ~/.config/earthengine/credentials
+
+      - name: Run turbidity check
+        env:
+          EE_PROJECT_ID: ${{ secrets.EE_PROJECT_ID }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          NDTI_BASELINE: "0.05"
+          NDTI_SPIKE_DELTA: "0.12"
+          MAX_CLOUD_PCT: "35"
+          MAX_AOI_CLOUD_PCT: "20"
+          MIN_WATER_PIXELS: "25"
+          SAR_ALERT_DB: "-11.5"
+        run: python check_turbidity.py
+
+      - name: Commit updated CSV log
+        run: |
+          git config user.name "rivereye-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add logs/turbidity_checks.csv
+          git diff --staged --quiet || (git commit -m "chore: update turbidity log" && git push)
