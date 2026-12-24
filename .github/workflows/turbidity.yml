@@ -37,6 +37,7 @@ jobs:
           MAX_AOI_CLOUD_PCT: "20"
           MIN_WATER_PIXELS: "25"
           SAR_ALERT_DB: "-11.5"
+          FORCE_ALERT: "true"
         run: python check_turbidity.py
 
       - name: Commit updated CSV log
