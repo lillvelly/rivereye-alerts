@@ -45,26 +45,28 @@ def init_ee() -> None:
 
 
 def get_akim_oda_aoi() -> ee.Geometry:
-    return ee.Geometry.Polygon([[
-        [-0.982119, 5.950119],
-        [-0.991886, 5.939825],
-        [-0.998964, 5.945961],
-        [-0.988556, 5.954014],
-    ]])
-
+    return get_aoi_zones()["akim_oda_plume"]
 
 def get_aoi_zones() -> dict[str, ee.Geometry]:
-    dx, dy = 0.006, -0.006
-    downstream_coords = [[
-        [-0.982119 + dx, 5.950119 + dy],
-        [-0.991886 + dx, 5.939825 + dy],
-        [-0.998964 + dx, 5.945961 + dy],
-        [-0.988556 + dx, 5.954014 + dy],
-    ]]
+    plume_coords = [
+        [-0.992958, 5.945369],  # near-top
+        [-0.991317, 5.944058],  # near-bottom
+        [-0.985303, 5.950353],  # far-bottom
+        [-0.986822, 5.951733],  # far-top
+    ]
+
+    downstream_coords = [
+        [-0.996428, 5.937081],  # downstream corner 1
+        [-0.997886, 5.937967],  # downstream corner 2
+        [-0.997853, 5.940581],  # downstream corner 3
+        [-0.996494, 5.942406],  # downstream corner 4
+    ]
+
     return {
-        "akim_oda_plume": get_akim_oda_aoi(),
-        "akim_oda_downstream": ee.Geometry.Polygon(downstream_coords),
+        "akim_oda_plume": ee.Geometry.Polygon([plume_coords]),
+        "akim_oda_downstream": ee.Geometry.Polygon([downstream_coords]),
     }
+
 
 def cloud_shadow_mask(img: ee.Image) -> ee.Image:
     scl = img.select("SCL")
