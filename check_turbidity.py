@@ -309,20 +309,11 @@ def fetch_latest_metrics(aoi: ee.Geometry, effective_baseline: float) -> dict:
         "baseline_ndti": effective_baseline,
     }
 
-import os
-
-def force_alert_enabled() -> bool:
-    return os.getenv("FORCE_ALERT", "").strip().lower() == "true"
-
 def scene_already_logged(rows: list[dict], scene_id: str) -> bool:
-    if force_alert_enabled():
-        return False
     return any((r.get("scene_id") or "").strip() == scene_id for r in rows)
 
 
 def recent_alert_exists(rows: list[dict], site_name: str) -> bool:
-    if force_alert_enabled():
-        return False
     cutoff = (datetime.now(timezone.utc) - timedelta(days=COOLDOWN_DAYS)).strftime("%Y-%m-%d")
     for r in rows:
         if (
