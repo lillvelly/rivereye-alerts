@@ -37,6 +37,8 @@ jobs:
           MAX_AOI_CLOUD_PCT: "20"
           MIN_WATER_PIXELS: "25"
           SAR_ALERT_DB: "-11.5"
+          SAR_WATER_DB_THRESHOLD: "-15.5"
+          LOOKBACK_DAYS: "20"
         run: python check_turbidity.py
 
       - name: Commit updated CSV log
@@ -44,4 +46,8 @@ jobs:
           git config user.name "rivereye-bot"
           git config user.email "bot@users.noreply.github.com"
           git add logs/turbidity_checks.csv
-          git diff --staged --quiet || (git commit -m "chore: update turbidity log" && git push)
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update turbidity log"
+            git pull --rebase --autostash origin HEAD
+            git push
+          fi

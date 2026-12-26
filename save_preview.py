@@ -32,8 +32,13 @@ def main() -> None:
         .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 35))
         .sort("system:time_start", False)
     )
+    if col.size().getInfo() == 0:
+        print("No S2 scene under 35% cloud in lookback window; skipping preview.", flush=True)
+        return
+
     img = ee.Image(col.first())
-    scene_id = img.get("PRODUCT_ID").getInfo()
+    props = img.toDictionary(["PRODUCT_ID"]).getInfo() or {}
+    scene_id = props.get("PRODUCT_ID") or img.id().getInfo()
     print(f"Previewing scene: {scene_id}", flush=True)
 
     # Raw diagnostics inside AOI (before SR/cloud/water masking)
