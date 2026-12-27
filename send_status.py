@@ -6,10 +6,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 import requests
 
-load_dotenv()
-
 BASE_DIR = Path(__file__).resolve().parent
 CSV_PATH = BASE_DIR / "logs" / "turbidity_checks.csv"
+
+load_dotenv(BASE_DIR / ".env", override=True)
+
+COLOR_RED = 15158332
+COLOR_AMBER = 15105570
+COLOR_GREEN = 3066993
 
 
 def human_summary(row: dict) -> tuple[str, int]:
@@ -29,23 +33,25 @@ def human_summary(row: dict) -> tuple[str, int]:
     except ValueError:
         area_val = 0.0
 
+    is_bank_bounce = "sar_elevated" in sar_status and area_val <= 0.1
+
     if "galamsey_potential" in status:
-        color = 15158332  # Red
+        color = COLOR_RED
         verdict = (
             "Potential galamsey sediment signature — high NDTI vs baseline; "
             "verify against rainfall/upstream activity."
         )
-    elif "sar_elevated" in sar_status or "spike" in status:
-        color = 15158332  # Red
-        if "sar_elevated" in sar_status and area_val <= 0.1:
-            verdict = "Elevated radar signal — likely bank/terrain bounce; verify."
-        else:
-            verdict = "Elevated signal detected — review recommended."
+    elif "spike" in status or ("sar_elevated" in sar_status and not is_bank_bounce):
+        color = COLOR_RED
+        verdict = "Elevated signal detected — review recommended."
+    elif is_bank_bounce:
+        color = COLOR_AMBER
+        verdict = "Elevated radar signal — likely bank/terrain bounce; verify."
     elif "cloud_masked" in s2_status or "low_water" in s2_status:
-        color = 15105570  # Amber
+        color = COLOR_AMBER
         verdict = "Optical view limited; radar stayed active."
     else:
-        color = 3066993  # Green
+        color = COLOR_GREEN
         verdict = "Conditions look normal on the latest pass."
 
     if ndti:
@@ -113,13 +119,13 @@ def main() -> None:
         return
 
     fields = []
-    embed_color = 3066993
+    embed_color = COLOR_GREEN
     for row in rows:
         summary, color = human_summary(row)
-        if color == 15158332:
-            embed_color = 15158332
-        elif color == 15105570 and embed_color != 15158332:
-            embed_color = 15105570
+        if color == COLOR_RED:
+            embed_color = COLOR_RED
+        elif color == COLOR_AMBER and embed_color != COLOR_RED:
+            embed_color = COLOR_AMBER
 
         fields.append({
             "name": (
