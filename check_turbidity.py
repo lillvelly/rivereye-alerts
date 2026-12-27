@@ -18,6 +18,8 @@ ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
 
 NDTI_BASELINE = float(os.environ.get("NDTI_BASELINE", "0.05"))
 NDTI_SPIKE_DELTA = float(os.environ.get("NDTI_SPIKE_DELTA", "0.12"))
+GALAMSEY_NDTI_MIN = float(os.environ.get("GALAMSEY_NDTI_MIN", "0.25"))
+GALAMSEY_DELTA_MIN = float(os.environ.get("GALAMSEY_DELTA_MIN", "0.12"))
 MAX_CLOUD_PCT = float(os.environ.get("MAX_CLOUD_PCT", "35"))
 MAX_AOI_CLOUD_PCT = float(os.environ.get("MAX_AOI_CLOUD_PCT", "20"))
 COOLDOWN_DAYS = int(os.environ.get("COOLDOWN_DAYS", "7"))
@@ -114,6 +116,7 @@ def get_aoi_zones() -> dict[str, dict]:
         zones[site_name] = {
             "role": cfg.get("role", "monitored"),
             "alerts_enabled": bool(cfg.get("alerts_enabled", True)),
+            "galamsey_ndti_min": float(cfg.get("galamsey_ndti_min", GALAMSEY_NDTI_MIN)),
             "geometry": ee.Geometry.Polygon(coords),
         }
     return zones
@@ -453,6 +456,43 @@ def resolve_overall_status(s2_status: str, sar_status: str) -> str:
     return "ok"
 
 
+def evaluate_galamsey_risk(
+    rows: list[dict],
+    site_name: str,
+    s2_metrics: dict,
+    effective_baseline: float,
+    site_ndti_min: float,
+) -> tuple[bool, str, float | None]:
+    """Return (is_flagged, persistence_label, delta_vs_baseline)."""
+    s2_status = s2_metrics.get("s2_status", "")
+    ndti_raw = s2_metrics.get("ndti_median")
+    if s2_status not in {"ok", "spike"} or ndti_raw in ("", None):
+        return False, "unavailable", None
+
+    ndti_val = float(ndti_raw)
+    delta = round(ndti_val - float(effective_baseline), 4)
+    is_flagged = (ndti_val >= site_ndti_min) and (delta >= GALAMSEY_DELTA_MIN)
+
+    prev_high = False
+    for r in reversed(rows):
+        if (r.get("site_name") or "").strip() != site_name:
+            continue
+        if (r.get("s2_status") or "").strip() not in {"ok", "spike"}:
+            continue
+        prev_status = (r.get("status") or "").lower()
+        prev_raw = (r.get("ndti_median") or "").strip()
+        try:
+            prev_val = float(prev_raw)
+        except ValueError:
+            prev_val = -999.0
+        prev_high = ("galamsey_potential" in prev_status) or (prev_val >= site_ndti_min)
+        break
+
+    if not is_flagged:
+        return False, "none", delta
+    return True, ("persistent" if prev_high else "single_pass"), delta
+
+
 def scene_already_logged(rows: list[dict], site_name: str, scene_id: str, sar_scene_id: str) -> bool:
     composite_key = f"{scene_id}||{sar_scene_id}"
     for r in rows:
@@ -501,17 +541,35 @@ def append_row(row: dict) -> None:
         writer.writerow({k: row.get(k, "") for k in CSV_FIELDS})
 
 
-def send_alert(row: dict, baseline_source: str, area_delta_pct: str) -> None:
+def send_alert(
+    row: dict,
+    baseline_source: str,
+    area_delta_pct: str,
+    galamsey_flag: bool,
+    galamsey_persistence: str,
+    ndti_delta: float | None,
+) -> None:
     webhook = os.environ.get("ALERT_WEBHOOK_URL", ALERT_WEBHOOK_URL).strip()
     if not webhook:
         return
+
     delta_note = f" ({area_delta_pct} vs prior)" if area_delta_pct else ""
+    ndti_delta_note = f", Δ{ndti_delta:+.4f}" if ndti_delta is not None else ""
+    mining_line = ""
+    if galamsey_flag:
+        mining_line = (
+            f"Screening: POTENTIAL GALAMSEY SEDIMENT ({galamsey_persistence}) — "
+            f"high NDTI vs site baseline; verify against rainfall/ground reports.\n"
+        )
+
     msg = (
         f"[RiverEye GH Prototype] {row['status']} at {row['site_name']} ({row['role']})\n"
         f"S2 ({row['scene_date']}): {row['s2_status']} | NDTI: {row.get('ndti_median') or 'N/A'} "
-        f"(base {row.get('baseline_ndti')} [{baseline_source}]) | Cloud: {row.get('cloud_pct')}% / AOI {row.get('aoi_cloud_pct')}%\n"
+        f"(base {row.get('baseline_ndti')} [{baseline_source}]{ndti_delta_note}) | "
+        f"Cloud: {row.get('cloud_pct')}% / AOI {row.get('aoi_cloud_pct')}%\n"
         f"S1 ({row['sar_date']}): {row['sar_status']} | VV: {row.get('sar_vv_db')} dB | "
         f"Water Area: {row.get('sar_water_area_ha')} ha{delta_note}\n"
+        f"{mining_line}"
         f"Action: Flag for human/ground verification."
     )
     resp = requests.post(webhook, json={"content": msg, "text": msg}, timeout=15)
@@ -545,7 +603,18 @@ def main() -> None:
             )
             continue
 
+        galamsey_flag, galamsey_persistence, ndti_delta = evaluate_galamsey_risk(
+            rows,
+            site_name,
+            s2_metrics,
+            effective_baseline,
+            cfg["galamsey_ndti_min"],
+        )
+
         status = resolve_overall_status(s2_metrics["s2_status"], sar_metrics["sar_status"])
+        if galamsey_flag:
+            status = f"{status}+galamsey_potential"
+
         row = {
             "site_name": site_name,
             "role": role,
@@ -556,12 +625,23 @@ def main() -> None:
             "logged_at_utc": datetime.now(timezone.utc).isoformat(),
         }
 
-        has_anomaly = row["s2_status"] == "spike" or is_sar_elevated(row["sar_status"])
+        has_anomaly = (
+            row["s2_status"] == "spike"
+            or is_sar_elevated(row["sar_status"])
+            or galamsey_flag
+        )
         should_alert = alerts_enabled and (
             FORCE_ALERT or (has_anomaly and not recent_alert_exists(rows, site_name))
         )
         if should_alert:
-            send_alert(row, baseline_source, area_delta_pct)
+            send_alert(
+                row,
+                baseline_source,
+                area_delta_pct,
+                galamsey_flag,
+                galamsey_persistence,
+                ndti_delta,
+            )
             row["alert_sent"] = True
 
         if not is_duplicate:

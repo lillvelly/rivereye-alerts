@@ -29,7 +29,13 @@ def human_summary(row: dict) -> tuple[str, int]:
     except ValueError:
         area_val = 0.0
 
-    if "sar_elevated" in sar_status or "spike" in status:
+    if "galamsey_potential" in status:
+        color = 15158332  # Red
+        verdict = (
+            "Potential galamsey sediment signature — high NDTI vs baseline; "
+            "verify against rainfall/upstream activity."
+        )
+    elif "sar_elevated" in sar_status or "spike" in status:
         color = 15158332  # Red
         if "sar_elevated" in sar_status and area_val <= 0.1:
             verdict = "Elevated radar signal — likely bank/terrain bounce; verify."

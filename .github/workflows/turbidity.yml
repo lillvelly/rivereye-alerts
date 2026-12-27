@@ -43,6 +43,8 @@ jobs:
           FORCE_ALERT: ${{ inputs.force_alert || 'false' }}
           NDTI_BASELINE: "0.05"
           NDTI_SPIKE_DELTA: "0.12"
+          GALAMSEY_NDTI_MIN: "0.25"
+          GALAMSEY_DELTA_MIN: "0.12"
           MAX_CLOUD_PCT: "35"
           MAX_AOI_CLOUD_PCT: "20"
           MIN_WATER_PIXELS: "25"
