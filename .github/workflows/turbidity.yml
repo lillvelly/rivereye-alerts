@@ -1,8 +1,17 @@
 name: RiverEye Turbidity Check
 on:
   schedule:
-  - cron: "17 6 */2 * *" # Runs at 06:17, every 2 days
-  workflow_dispatch: {}
+    - cron: "17 6 */2 * *" # Runs at 06:17 UTC, every 2 days
+  workflow_dispatch:
+    inputs:
+      force_alert:
+        description: "Force alert dispatch on latest scenes without duplicating CSV rows"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
 
 permissions:
   contents: write
@@ -31,6 +40,7 @@ jobs:
         env:
           EE_PROJECT_ID: ${{ secrets.EE_PROJECT_ID }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          FORCE_ALERT: ${{ inputs.force_alert || 'false' }}
           NDTI_BASELINE: "0.05"
           NDTI_SPIKE_DELTA: "0.12"
           MAX_CLOUD_PCT: "35"

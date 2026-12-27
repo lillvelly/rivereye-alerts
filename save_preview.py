@@ -1,10 +1,11 @@
+import argparse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import ee
 import requests
 
-from check_turbidity import get_akim_oda_aoi, init_ee, mask_s2_sr
+from check_turbidity import get_aoi_zones, init_ee, mask_s2_sr
 
 
 def save_png(url: str, out_path: Path) -> None:
@@ -15,12 +16,23 @@ def save_png(url: str, out_path: Path) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Save RGB and water-masked NDTI preview PNGs.")
+    parser.add_argument("--site", default="akim_oda_plume", help="Site key from sites.json or defaults.")
+    parser.add_argument("--out-dir", default="outputs", help="Output directory for preview PNGs.")
+    parser.add_argument("--lookback-days", type=int, default=20, help="Lookback window in days.")
+    parser.add_argument("--max-cloud-pct", type=float, default=35.0, help="Scene cloud filter.")
+    args = parser.parse_args()
+
     init_ee()
-    aoi = get_akim_oda_aoi()
+    zones = get_aoi_zones()
+    if args.site not in zones:
+        raise ValueError(f"Unknown site '{args.site}'. Available: {', '.join(zones.keys())}")
+
+    aoi = zones[args.site]["geometry"]
     region = aoi.buffer(800).bounds()
 
     end_dt = datetime.now(timezone.utc)
-    start_dt = end_dt - timedelta(days=20)
+    start_dt = end_dt - timedelta(days=args.lookback_days)
 
     col = (
         ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
@@ -29,61 +41,26 @@ def main() -> None:
             start_dt.strftime("%Y-%m-%d"),
             (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"),
         )
-        .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 35))
+        .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", args.max_cloud_pct))
         .sort("system:time_start", False)
     )
     if col.size().getInfo() == 0:
-        print("No S2 scene under 35% cloud in lookback window; skipping preview.", flush=True)
+        print(f"No S2 scene under {args.max_cloud_pct}% cloud for {args.site}; skipping preview.", flush=True)
         return
 
     img = ee.Image(col.first())
     props = img.toDictionary(["PRODUCT_ID"]).getInfo() or {}
     scene_id = props.get("PRODUCT_ID") or img.id().getInfo()
-    print(f"Previewing scene: {scene_id}", flush=True)
-
-    # Raw diagnostics inside AOI (before SR/cloud/water masking)
-    raw_ndwi = img.normalizedDifference(["B3", "B8"])
-    raw_ndti = img.normalizedDifference(["B4", "B3"])
-    reducer = ee.Reducer.minMax().combine(ee.Reducer.median(), "", True)
-    print(
-        "Raw NDWI min/med/max:",
-        raw_ndwi.reduceRegion(reducer=reducer, geometry=aoi, scale=10, maxPixels=1e6).getInfo(),
-        flush=True,
-    )
-    print(
-        "Raw NDTI min/med/max:",
-        raw_ndti.reduceRegion(reducer=reducer, geometry=aoi, scale=10, maxPixels=1e6).getInfo(),
-        flush=True,
-    )
-
-    # Check how many pixels inside AOI survive strict SCL == 6
-    scl_water_pixels = (
-        img.select("SCL")
-        .eq(6)
-        .selfMask()
-        .reduceRegion(
-            reducer=ee.Reducer.count(),
-            geometry=aoi,
-            scale=10,
-            maxPixels=1e6,
-        )
-        .getInfo()
-        or {}
-    )
-    print("SCL == 6 pixel count in AOI:", scl_water_pixels.get("SCL", 0), flush=True)
+    print(f"[{args.site}] Previewing scene: {scene_id}", flush=True)
 
     masked = mask_s2_sr(img)
-
-    # RGB base from unmasked scene so surrounding terrain stays visible
     rgb_vis = img.visualize(bands=["B4", "B3", "B2"], min=0, max=3000)
-    rgb_url = rgb_vis.getThumbURL({
-        "region": region,
-        "dimensions": 1024,
-        "format": "png",
-    })
-    save_png(rgb_url, Path("outputs/akim_oda_rgb.png"))
+    rgb_url = rgb_vis.getThumbURL({"region": region, "dimensions": 1024, "format": "png"})
 
-    # Water-masked NDTI blended over RGB (aligned with check_turbidity.py)
+    out_dir = Path(args.out_dir)
+    rgb_path = out_dir / f"{args.site}_rgb.png"
+    save_png(rgb_url, rgb_path)
+
     mndwi = masked.normalizedDifference(["B3", "B11"])
     ndwi = masked.normalizedDifference(["B3", "B8"])
     water_mask = mndwi.gt(0.0).Or(ndwi.gt(0.05))
@@ -109,13 +86,11 @@ def main() -> None:
     )
 
     composite = rgb_vis.blend(ndti_vis).blend(outline)
-    ndti_url = composite.getThumbURL({
-        "region": region,
-        "dimensions": 1024,
-        "format": "png",
-    })
-    save_png(ndti_url, Path("outputs/akim_oda_ndti.png"))
-    print("Saved outputs/akim_oda_rgb.png and outputs/akim_oda_ndti.png", flush=True)
+    ndti_url = composite.getThumbURL({"region": region, "dimensions": 1024, "format": "png"})
+    ndti_path = out_dir / f"{args.site}_ndti.png"
+    save_png(ndti_url, ndti_path)
+
+    print(f"Saved {rgb_path} and {ndti_path}", flush=True)
 
 
 if __name__ == "__main__":

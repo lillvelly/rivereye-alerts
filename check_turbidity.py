@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,7 +10,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-EE_PROJECT_ID = os.environ["EE_PROJECT_ID"].strip()
+BASE_DIR = Path(__file__).resolve().parent
+SITES_CONFIG_PATH = BASE_DIR / "sites.json"
+
+EE_PROJECT_ID = os.environ.get("EE_PROJECT_ID", "").strip()
 ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
 
 NDTI_BASELINE = float(os.environ.get("NDTI_BASELINE", "0.05"))
@@ -21,9 +25,11 @@ MIN_WATER_PIXELS = int(os.environ.get("MIN_WATER_PIXELS", "25"))
 ROLLING_BASELINE_WINDOW = int(os.environ.get("ROLLING_BASELINE_WINDOW", "5"))
 SAR_ALERT_DB = float(os.environ.get("SAR_ALERT_DB", "-11.5"))
 SAR_WATER_DB_THRESHOLD = float(os.environ.get("SAR_WATER_DB_THRESHOLD", "-15.5"))
+MIN_FLOOD_AREA_HA = float(os.environ.get("MIN_FLOOD_AREA_HA", "0.5"))
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "20"))
+FORCE_ALERT = os.environ.get("FORCE_ALERT", "").strip().lower() in {"1", "true", "yes"}
 
-CSV_PATH = Path(__file__).resolve().parent / "logs" / "turbidity_checks.csv"
+CSV_PATH = BASE_DIR / "logs" / "turbidity_checks.csv"
 CSV_FIELDS = [
     "site_name",
     "role",
@@ -50,61 +56,78 @@ CSV_FIELDS = [
 
 def init_ee() -> None:
     if not EE_PROJECT_ID:
-        raise ValueError("EE_PROJECT_ID is missing in .env")
+        raise ValueError("EE_PROJECT_ID is missing in .env or environment")
     ee.Initialize(project=EE_PROJECT_ID)
 
 
-def get_akim_oda_aoi() -> ee.Geometry:
-    return get_aoi_zones()["akim_oda_plume"]["geometry"]
-
-
-def get_aoi_zones() -> dict[str, dict]:
-    plume_coords = [
-        [-0.992958, 5.945369],  # near-top
-        [-0.991317, 5.944058],  # near-bottom
-        [-0.985303, 5.950353],  # far-bottom
-        [-0.986822, 5.951733],  # far-top
-    ]
-
-    downstream_coords = [
-        [-0.996428, 5.937081],  # downstream corner 1
-        [-0.997886, 5.937967],  # downstream corner 2
-        [-0.997853, 5.940581],  # downstream corner 3
-        [-0.996494, 5.942406],  # downstream corner 4
-    ]
-
-   
-    lake_volta_coords = [
-    [0.0960917107728454, 6.394513943160889],
-    [0.09111353084120477, 6.386495990478676],
-    [0.10304399653944696, 6.383254654802167],
-    [0.09549089595350946, 6.3631237953634905],
-    [0.10922380610975946, 6.359541102035493],
-    [0.12330003901991571, 6.389225520392904],
-    [0.0988382928040954, 6.393405084853522],
-    [0.0960917107728454, 6.394513943160889],
-    ]
-
+def default_aoi_specs() -> dict[str, dict]:
     return {
         "lake_volta_akosombo": {
-            "role": "benchmark",
-            "geometry": ee.Geometry.Polygon([lake_volta_coords]),
+            "role": "reference",
+            "alerts_enabled": True,
+            "coords": [[
+                [0.0960917107728454, 6.394513943160889],
+                [0.09111353084120477, 6.386495990478676],
+                [0.10304399653944696, 6.383254654802167],
+                [0.09549089595350946, 6.3631237953634905],
+                [0.10922380610975946, 6.359541102035493],
+                [0.12330003901991571, 6.389225520392904],
+                [0.0988382928040954, 6.393405084853522],
+                [0.0960917107728454, 6.394513943160889],
+            ]],
         },
         "akim_oda_plume": {
             "role": "target",
-            "geometry": ee.Geometry.Polygon([plume_coords]),
+            "alerts_enabled": True,
+            "coords": [[
+                [-0.992958, 5.945369],
+                [-0.991317, 5.944058],
+                [-0.985303, 5.950353],
+                [-0.986822, 5.951733],
+                [-0.992958, 5.945369],
+            ]],
         },
         "akim_oda_downstream": {
             "role": "target",
-            "geometry": ee.Geometry.Polygon([downstream_coords]),
+            "alerts_enabled": True,
+            "coords": [[
+                [-0.996428, 5.937081],
+                [-0.997886, 5.937967],
+                [-0.997853, 5.940581],
+                [-0.996494, 5.942406],
+                [-0.996428, 5.937081],
+            ]],
         },
     }
 
 
+def get_aoi_zones() -> dict[str, dict]:
+    specs = default_aoi_specs()
+    if SITES_CONFIG_PATH.exists():
+        raw = json.loads(SITES_CONFIG_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw:
+            specs = raw
+
+    zones: dict[str, dict] = {}
+    for site_name, cfg in specs.items():
+        coords = cfg["coords"]
+        zones[site_name] = {
+            "role": cfg.get("role", "monitored"),
+            "alerts_enabled": bool(cfg.get("alerts_enabled", True)),
+            "geometry": ee.Geometry.Polygon(coords),
+        }
+    return zones
+
+
+def get_akim_oda_aoi() -> ee.Geometry:
+    zones = get_aoi_zones()
+    if "akim_oda_plume" in zones:
+        return zones["akim_oda_plume"]["geometry"]
+    return next(iter(zones.values()))["geometry"]
+
+
 def cloud_shadow_mask(img: ee.Image) -> ee.Image:
     scl = img.select("SCL")
-    # 0: no data, 1: saturated/defective, 3: cloud shadow,
-    # 8/9: cloud med/high, 10: cirrus, 11: snow/ice
     return (
         scl.eq(0)
         .Or(scl.eq(1))
@@ -152,7 +175,7 @@ def read_rows() -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def compute_effective_baseline(rows: list[dict], site_name: str) -> float:
+def compute_effective_baseline(rows: list[dict], site_name: str) -> tuple[float, str]:
     vals: list[float] = []
     for r in reversed(rows):
         if (r.get("site_name") or "").strip() != site_name:
@@ -170,13 +193,33 @@ def compute_effective_baseline(rows: list[dict], site_name: str) -> float:
             break
 
     if not vals:
-        return NDTI_BASELINE
+        return NDTI_BASELINE, "static"
 
     vals.sort()
     mid = len(vals) // 2
     if len(vals) % 2 == 1:
-        return round(vals[mid], 4)
-    return round((vals[mid - 1] + vals[mid]) / 2.0, 4)
+        return round(vals[mid], 4), "rolling"
+    return round((vals[mid - 1] + vals[mid]) / 2.0, 4), "rolling"
+
+
+def compute_sar_area_delta_pct(rows: list[dict], site_name: str, current_area_raw: object) -> str:
+    try:
+        current_area = float(current_area_raw)
+    except (TypeError, ValueError):
+        return ""
+
+    for r in reversed(rows):
+        if (r.get("site_name") or "").strip() != site_name:
+            continue
+        raw_prev = (r.get("sar_water_area_ha") or "").strip()
+        try:
+            prev_area = float(raw_prev)
+        except ValueError:
+            continue
+        if prev_area > 0:
+            delta_pct = ((current_area - prev_area) / prev_area) * 100.0
+            return f"{delta_pct:+.1f}%"
+    return ""
 
 
 def fetch_sar_metrics(aoi: ee.Geometry, start_dt: datetime, end_dt: datetime) -> dict:
@@ -247,7 +290,8 @@ def fetch_sar_metrics(aoi: ee.Geometry, start_dt: datetime, end_dt: datetime) ->
     if vv_db is None:
         sar_status = "no_data"
     elif float(vv_db) >= SAR_ALERT_DB:
-        sar_status = "sar_elevated"
+        area_val = float(water_area_ha) if water_area_ha is not None else 0.0
+        sar_status = "sar_elevated_open_water" if area_val >= MIN_FLOOD_AREA_HA else "sar_elevated_bank_check"
     else:
         sar_status = "sar_normal"
 
@@ -261,7 +305,12 @@ def fetch_sar_metrics(aoi: ee.Geometry, start_dt: datetime, end_dt: datetime) ->
     }
 
 
-def fetch_s2_metrics(aoi: ee.Geometry, effective_baseline: float, start_dt: datetime, end_dt: datetime) -> dict:
+def fetch_s2_metrics(
+    aoi: ee.Geometry,
+    effective_baseline: float,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict:
     col = (
         ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
         .filterBounds(aoi)
@@ -387,13 +436,18 @@ def fetch_s2_metrics(aoi: ee.Geometry, effective_baseline: float, start_dt: date
     }
 
 
+def is_sar_elevated(sar_status: str) -> bool:
+    return sar_status.startswith("sar_elevated")
+
+
 def resolve_overall_status(s2_status: str, sar_status: str) -> str:
-    if s2_status == "spike" and sar_status == "sar_elevated":
-        return "spike+sar_elevated"
+    sar_hi = is_sar_elevated(sar_status)
+    if s2_status == "spike" and sar_hi:
+        return f"spike+{sar_status}"
     if s2_status == "spike":
         return "spike"
-    if sar_status == "sar_elevated":
-        return "sar_elevated"
+    if sar_hi:
+        return sar_status
     if s2_status in {"cloud_masked", "low_water", "no_data"}:
         return f"{s2_status}+{sar_status}"
     return "ok"
@@ -414,13 +468,18 @@ def scene_already_logged(rows: list[dict], site_name: str, scene_id: str, sar_sc
 
 
 def recent_alert_exists(rows: list[dict], site_name: str) -> bool:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=COOLDOWN_DAYS)).strftime("%Y-%m-%d")
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=COOLDOWN_DAYS)
     for r in rows:
-        if (
-            (r.get("site_name") or "").strip() == site_name
-            and str(r.get("alert_sent", "")).strip().lower() == "true"
-            and (r.get("scene_date") or "").strip() >= cutoff
-        ):
+        if (r.get("site_name") or "").strip() != site_name:
+            continue
+        if str(r.get("alert_sent", "")).strip().lower() != "true":
+            continue
+        raw_date = (r.get("scene_date") or "").strip()
+        try:
+            scene_dt = datetime.strptime(raw_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if scene_dt >= cutoff_dt:
             return True
     return False
 
@@ -442,18 +501,20 @@ def append_row(row: dict) -> None:
         writer.writerow({k: row.get(k, "") for k in CSV_FIELDS})
 
 
-def send_alert(row: dict) -> None:
-    if not ALERT_WEBHOOK_URL:
+def send_alert(row: dict, baseline_source: str, area_delta_pct: str) -> None:
+    webhook = os.environ.get("ALERT_WEBHOOK_URL", ALERT_WEBHOOK_URL).strip()
+    if not webhook:
         return
+    delta_note = f" ({area_delta_pct} vs prior)" if area_delta_pct else ""
     msg = (
         f"[RiverEye GH Prototype] {row['status']} at {row['site_name']} ({row['role']})\n"
         f"S2 ({row['scene_date']}): {row['s2_status']} | NDTI: {row.get('ndti_median') or 'N/A'} "
-        f"(base {row.get('baseline_ndti')}) | Cloud: {row.get('cloud_pct')}% / AOI {row.get('aoi_cloud_pct')}%\n"
+        f"(base {row.get('baseline_ndti')} [{baseline_source}]) | Cloud: {row.get('cloud_pct')}% / AOI {row.get('aoi_cloud_pct')}%\n"
         f"S1 ({row['sar_date']}): {row['sar_status']} | VV: {row.get('sar_vv_db')} dB | "
-        f"Water Area: {row.get('sar_water_area_ha')} ha\n"
+        f"Water Area: {row.get('sar_water_area_ha')} ha{delta_note}\n"
         f"Action: Flag for human/ground verification."
     )
-    resp = requests.post(ALERT_WEBHOOK_URL, json={"content": msg, "text": msg}, timeout=15)
+    resp = requests.post(webhook, json={"content": msg, "text": msg}, timeout=15)
     resp.raise_for_status()
 
 
@@ -466,13 +527,18 @@ def main() -> None:
 
     for site_name, cfg in zones.items():
         aoi = cfg["geometry"]
-        role = cfg["role"]
-        effective_baseline = compute_effective_baseline(rows, site_name)
+        role = cfg.get("role", "monitored")
+        alerts_enabled = bool(cfg.get("alerts_enabled", True))
+        effective_baseline, baseline_source = compute_effective_baseline(rows, site_name)
 
         s2_metrics = fetch_s2_metrics(aoi, effective_baseline, start_dt, end_dt)
         sar_metrics = fetch_sar_metrics(aoi, start_dt, end_dt)
+        area_delta_pct = compute_sar_area_delta_pct(rows, site_name, sar_metrics.get("sar_water_area_ha"))
 
-        if scene_already_logged(rows, site_name, s2_metrics["scene_id"], sar_metrics["sar_scene_id"]):
+        is_duplicate = scene_already_logged(
+            rows, site_name, s2_metrics["scene_id"], sar_metrics["sar_scene_id"]
+        )
+        if is_duplicate and not FORCE_ALERT:
             print(
                 f"Skipped duplicate scene for {site_name}: {s2_metrics['scene_id']} / {sar_metrics['sar_scene_id']}",
                 flush=True,
@@ -490,17 +556,17 @@ def main() -> None:
             "logged_at_utc": datetime.now(timezone.utc).isoformat(),
         }
 
-        should_alert = (
-            role != "benchmark"
-            and (row["s2_status"] == "spike" or row["sar_status"] == "sar_elevated")
-            and not recent_alert_exists(rows, site_name)
+        has_anomaly = row["s2_status"] == "spike" or is_sar_elevated(row["sar_status"])
+        should_alert = alerts_enabled and (
+            FORCE_ALERT or (has_anomaly and not recent_alert_exists(rows, site_name))
         )
         if should_alert:
-            send_alert(row)
+            send_alert(row, baseline_source, area_delta_pct)
             row["alert_sent"] = True
 
-        append_row(row)
-        rows.append(row)
+        if not is_duplicate:
+            append_row(row)
+            rows.append(row)
         print(row, flush=True)
 
 

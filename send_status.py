@@ -3,14 +3,13 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
 import requests
 
-CSV_PATH = Path("logs/turbidity_checks.csv")
-# Replace with your webhook or set ALERT_WEBHOOK_URL in your environment
-WEBHOOK_URL = os.getenv(
-    "ALERT_WEBHOOK_URL",
-    "YOUR_DISCORD_WEBHOOK_URL_HERE",
-)
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
+CSV_PATH = BASE_DIR / "logs" / "turbidity_checks.csv"
 
 
 def human_summary(row: dict) -> tuple[str, int]:
@@ -18,16 +17,24 @@ def human_summary(row: dict) -> tuple[str, int]:
     status = (row.get("status") or "").lower()
     s2_status = (row.get("s2_status") or "").lower()
     sar_status = (row.get("sar_status") or "").lower()
-    ndti = row.get("ndti_median", "")
-    baseline = row.get("baseline_ndti", "")
-    vv = row.get("sar_vv_db", "")
-    area = row.get("sar_water_area_ha", "")
-    cloud = row.get("aoi_cloud_pct", "")
+    ndti = (row.get("ndti_median") or "").strip()
+    baseline = (row.get("baseline_ndti") or "").strip()
+    vv = (row.get("sar_vv_db") or "").strip()
+    area = (row.get("sar_water_area_ha") or "").strip()
+    cloud = (row.get("aoi_cloud_pct") or "").strip()
+    pixels = (row.get("water_pixels") or "0").strip()
 
-    # Plain-English status headline + color
+    try:
+        area_val = float(area)
+    except ValueError:
+        area_val = 0.0
+
     if "sar_elevated" in sar_status or "spike" in status:
         color = 15158332  # Red
-        verdict = "Elevated signal detected — review recommended."
+        if "sar_elevated" in sar_status and area_val <= 0.1:
+            verdict = "Elevated radar signal — likely bank/terrain bounce; verify."
+        else:
+            verdict = "Elevated signal detected — review recommended."
     elif "cloud_masked" in s2_status or "low_water" in s2_status:
         color = 15105570  # Amber
         verdict = "Optical view limited; radar stayed active."
@@ -35,8 +42,7 @@ def human_summary(row: dict) -> tuple[str, int]:
         color = 3066993  # Green
         verdict = "Conditions look normal on the latest pass."
 
-    # Optical line
-    if ndti not in ("", None):
+    if ndti:
         s2_line = (
             f"Water clarity looks measurable (`NDTI: {ndti}` vs baseline "
             f"`{baseline}`, cloud `{cloud}%`)."
@@ -44,10 +50,9 @@ def human_summary(row: dict) -> tuple[str, int]:
     else:
         s2_line = (
             f"Optical camera blocked (`{s2_status}`, cloud `{cloud}%`, "
-            f"water pixels `{row.get('water_pixels', '0')}`)."
+            f"water pixels `{pixels}`)."
         )
 
-    # Radar line
     sar_line = (
         f"Radar active (`SAR: {sar_status}`, `VV: {vv} dB`, "
         f"water area `{area} ha`)."
@@ -62,17 +67,16 @@ def human_summary(row: dict) -> tuple[str, int]:
 
 
 def load_latest_per_site(csv_path: Path) -> list[dict]:
-    latest = {}
+    latest: dict[str, dict] = {}
     with csv_path.open("r", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
-            site = row.get("site_name")
+            site = (row.get("site_name") or "").strip()
             if site:
                 latest[site] = row
     return list(latest.values())
 
 
 def latest_logged_utc(rows: list[dict]) -> str | None:
-    """Return the newest logged_at_utc value formatted cleanly, if present."""
     timestamps = []
     for row in rows:
         raw = (row.get("logged_at_utc") or "").strip()
@@ -87,17 +91,15 @@ def latest_logged_utc(rows: list[dict]) -> str | None:
             continue
     if not timestamps:
         return None
-    newest = max(timestamps)
-    return newest.strftime("%Y-%m-%d %H:%M UTC")
+    return max(timestamps).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def main() -> None:
+    webhook_url = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
     if not CSV_PATH.exists():
         raise FileNotFoundError(f"Missing {CSV_PATH}")
-    if "YOUR_DISCORD_WEBHOOK_URL_HERE" in WEBHOOK_URL:
-        raise ValueError(
-            "Set ALERT_WEBHOOK_URL or paste your webhook URL in send_status.py"
-        )
+    if not webhook_url:
+        raise ValueError("Set ALERT_WEBHOOK_URL in your environment or .env")
 
     rows = load_latest_per_site(CSV_PATH)
     if not rows:
@@ -143,12 +145,9 @@ def main() -> None:
         }]
     }
 
-    resp = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    resp = requests.post(webhook_url, json=payload, timeout=15)
     resp.raise_for_status()
-    print(
-        f"Sent status for {len(rows)} site(s) to Discord "
-        f"(HTTP {resp.status_code})."
-    )
+    print(f"Sent status for {len(rows)} site(s) to Discord (HTTP {resp.status_code}).")
 
 
 if __name__ == "__main__":
