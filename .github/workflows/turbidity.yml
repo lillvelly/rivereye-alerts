@@ -53,6 +53,15 @@ jobs:
           LOOKBACK_DAYS: "20"
         run: python check_turbidity.py
 
+      - name: Run weather forecast check
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          WATCH_DAY_MM_THRESHOLD: "30.0"
+          WATCH_3DAY_MM_THRESHOLD: "60.0"
+          HEAVY_DAY_MM_THRESHOLD: "50.0"
+          HEAVY_3DAY_MM_THRESHOLD: "80.0"
+        run: python check_weather.py
+
       - name: Commit updated CSV log
         run: |
           git config user.name "rivereye-bot"
