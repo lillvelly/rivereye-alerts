@@ -6,6 +6,8 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+from map_pin import post_alert_with_multi_pin_map
+
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env", override=True)
 
@@ -65,7 +67,11 @@ def classify_rainfall(max_day: float, total_3d: float) -> str:
     return "normal"
 
 
-def send_weather_alert(webhook_url: str, flagged_sites: list[dict]) -> None:
+def send_weather_alert(
+    webhook_url: str,
+    flagged_sites: list[dict],
+    centroids: dict[str, tuple[float, float]],
+) -> None:
     has_heavy = any(item["tier"] == "heavy" for item in flagged_sites)
     if has_heavy:
         title = "RiverEye — Heavy Rainfall Forecast Alert"
@@ -85,6 +91,7 @@ def send_weather_alert(webhook_url: str, flagged_sites: list[dict]) -> None:
         )
 
     fields = []
+    map_sites = []
     for item in flagged_sites:
         badge = "HEAVY ALERT" if item["tier"] == "heavy" else "WATCH"
         lines = [
@@ -98,18 +105,24 @@ def send_weather_alert(webhook_url: str, flagged_sites: list[dict]) -> None:
             "inline": False,
         })
 
-    payload = {
-        "embeds": [{
-            "title": title,
-            "color": color,
-            "description": description,
-            "fields": fields,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "footer": {"text": "Source: Open-Meteo 3-day forecast • RiverEye"},
-        }]
-    }
-    resp = requests.post(webhook_url, json=payload, timeout=15)
-    resp.raise_for_status()
+        lat, lon = centroids[item["site_name"]]
+        map_sites.append({
+            "name": item["site_name"],
+            "lat": lat,
+            "lon": lon,
+            "tier": item["tier"],
+        })
+
+    post_alert_with_multi_pin_map(
+        webhook_url=webhook_url,
+        title=title,
+        description=description,
+        fields=fields,
+        sites=map_sites,
+        color=color,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        footer_text="Source: Open-Meteo 3-day forecast • RiverEye",
+    )
 
 
 def main() -> None:
@@ -140,7 +153,7 @@ def main() -> None:
             })
 
     if flagged and webhook_url:
-        send_weather_alert(webhook_url, flagged)
+        send_weather_alert(webhook_url, flagged, centroids)
         print(f"Sent weather alert for {len(flagged)} site(s).")
     elif flagged:
         print("Threshold crossed, but ALERT_WEBHOOK_URL is not set.")
