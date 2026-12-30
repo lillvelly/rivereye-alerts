@@ -6,8 +6,8 @@ from typing import Iterable
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-TILE_URL = "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png"
-HEADERS = {"User-Agent": "RiverEye-GH/1.0 (contact@rivereye.local)"}
+TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+HEADERS = {"User-Agent": "RiverEye-GH/1.0 (veliadenuh12@gmail.com)"}
 
 TIER_COLORS = {
     "heavy": (220, 38, 38),      # Red
