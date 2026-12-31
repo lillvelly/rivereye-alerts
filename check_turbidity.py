@@ -570,8 +570,20 @@ def send_alert(
         f"S1 ({row['sar_date']}): {row['sar_status']} | VV: {row.get('sar_vv_db')} dB | "
         f"Water Area: {row.get('sar_water_area_ha')} ha{delta_note}\n"
         f"{mining_line}"
-        f"Action: Flag for human/ground verification."
     )
+
+    combined_status = str(row.get("status") or "").lower()
+    sar_status = str(row.get("sar_status") or "").lower()
+    if sar_status == "sar_elevated_bank_check":
+        action = "Check site/polygon — elevated radar signal (likely bank/terrain bounce)."
+    elif "cloud_masked" in combined_status and "sar_normal" in sar_status:
+        action = "No action needed — optical blocked by clouds, but radar looks normal."
+    elif "turbid" in combined_status or "alert" in combined_status or "spike" in combined_status or "galamsey" in combined_status:
+        action = "Flag for human/ground verification."
+    else:
+        action = "No action needed."
+
+    msg = f"{msg}Action: {action}"
     resp = requests.post(webhook, json={"content": msg, "text": msg}, timeout=15)
     resp.raise_for_status()
 
